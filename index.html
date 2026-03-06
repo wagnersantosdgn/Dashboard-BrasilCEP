@@ -1,0 +1,437 @@
+<!doctype html>
+<html lang="pt-br">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width,initial-scale=1" />
+        <title>Dashboard BrasilCEP</title>
+
+        <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+        <link rel="stylesheet" href="/static/styles.css">
+        <link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css">
+        <script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
+        <script>
+            // Compatibilidade Live Server: quando a página for servida por :5500,
+            // apontar as chamadas para o backend Flask em :5000
+            const API_ROOT = (window.location.port === '5500' || window.location.port === '5501') ? 'http://127.0.0.1:5000' : '';
+        </script>
+    </head>
+    <body>
+        <div class="wrap">
+            <div class="topbar">
+                <div class="title">
+                    <h1>Dashboard BrasilCEP</h1>
+                    <p>Consulta de CEP com cache (dicionário/hash) + estatísticas por UF + exportação CSV</p>
+                </div>
+                <span class="badge"><span class="dot"></span> API local:
+                    <b>&nbsp;/api/*</b></span>
+            </div>
+
+            <div class="panel">
+                <div class="row">
+                    <div class="input">
+                        <input id="cepInput" type="text" placeholder="Digite um CEP (ex: 32641-540 ou 32641540)" />
+                    </div>
+                    <button class="btn btn-primary" onclick="consultarCEP()">Consultar</button>
+                    <button class="btn" onclick="carregarEstatisticas()">Atualizar estatísticas</button>
+                    <button class="btn btn-ghost" onclick="exportarCSV()">Exportar CSV</button>
+                </div>
+                <div class="hint">Dica: pode digitar com hífen. O servidor valida o formato.</div>
+
+                <div id="resultadoCEP" class="result">
+                    <span class="small">Resultado da consulta vai aparecer aqui.</span>
+                </div>
+
+                <div class="cards">
+                    <div class="card">
+                        <div class="k">Total de CEPs únicos</div>
+                        <div class="v" id="kpiCeps">0</div>
+                    </div>
+                <div class="row mt-12">
+                    <div class="input" style="min-width:220px;">
+                        <input id="cepRemoveInput" type="text" placeholder="CEP para remover (ex: 32641-540)" />
+                    </div>
+                    <button class="btn btn-ghost" onclick="removerCEPManual()">Remover CEP</button>
+                    <button class="btn" onclick="resetRank()">Resetar contadores</button>
+                    <button class="btn btn-ghost" onclick="resetAll()">Resetar base</button>
+                    <button class="btn btn-primary" onclick="undoLast()">Desfazer </button>
+                </div>
+                    <div class="card">
+                        <div class="k">Total de consultas</div>
+                        <div class="v" id="kpiConsultas">0</div>
+                    </div>
+                    <div class="card">
+                        <div class="k">UF mais buscada</div>
+                        <div class="v" id="kpiUF">-</div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="grid">
+                <div class="panel">
+                    <h3 class="h3-tight">Ranking por UF</h3>
+                    <div class="small">Mostra quantas consultas/CEPs foram registrados por estado (UF).</div>
+
+                    <div class="two">
+                        <div class="chartbox">
+                            <canvas id="ufChart" height="130"></canvas>
+                            <div id="chartFallback" class="small">Não deu pra carregar o gráfico (provável bloqueio de internet/CDN). A tabela abaixo continua funcionando.</div>
+                        </div>
+
+                        <table>
+                            <thead>
+                                <tr>
+                                    <th>UF</th>
+                                    <th>Quantidade</th>
+                                </tr>
+                            </thead>
+                            <tbody id="tabelaRanking">
+                                <tr><td colspan="2" style="color:var(--muted);">Sem dados ainda.</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+
+                <div class="panel">
+                    <h3 class="h3-tight">Resumo da análise</h3>
+                    <div class="small">Média de buscas por CEP e total geral.</div>
+
+                    <div class="result" id="boxResumo">
+                        <span class="small">Clique em “Atualizar estatísticas” depois de consultar alguns CEPs.</span>
+                    </div>
+
+                    <div class="small mt-12">
+                                        Atalhos úteis:
+                                        <div class="mt-6">
+                                            <a href="#" class="badge mr-6" onclick="shortcutConsulta(event)">/api/consulta/&lt;cep&gt;</a>
+                                            <a href="#" class="badge mr-6" onclick="carregarEstatisticas();return false;">/api/estatisticas</a>
+                                            <a href="#" class="badge" onclick="exportarCSV();return false;">/api/exportar</a>
+                                        </div>
+                                    </div>
+                </div>
+            </div>
+            <div class="panel mt-12">
+                <h3 class="h3-tight">CEPs Registrados</h3>
+                <div class="small">Lista de CEPs consultados e armazenados localmente. Use as ações para remover.</div>
+
+                <div class="two" style="margin-top:12px;">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>CEP</th>
+                                <th>Endereço</th>
+                                <th>Cidade</th>
+                                <th>UF</th>
+                                <th>Consultas</th>
+                                <th>Ações</th>
+                            </tr>
+                        </thead>
+                        <tbody id="tabelaCepsBody">
+                            <tr><td colspan="6" style="color:var(--muted);">Sem dados ainda.</td></tr>
+                        </tbody>
+                    </table>
+                    <div id="map" style="height:320px; margin-top:12px; border-radius:12px; overflow:hidden;"></div>
+                </div>
+            </div>
+        </div>
+
+        <script>
+// Frontend com detecção de backend e modo mock (localStorage) para Live Server
+let ufChartInstance = null;
+let backendOnline = true;
+let mockMode = false;
+
+function setBackendStatus(text, ok) {
+    let el = document.getElementById('backendStatus');
+    if (!el) {
+        el = document.createElement('div');
+        el.id = 'backendStatus';
+        el.style.padding = '8px 12px';
+        el.style.borderRadius = '8px';
+        el.style.marginBottom = '10px';
+        el.style.fontWeight = '700';
+        const wrap = document.querySelector('.wrap');
+        if (wrap) wrap.parentNode.insertBefore(el, wrap);
+    }
+    el.textContent = text;
+    el.style.background = ok ? '#d1fae5' : '#fee2e2';
+    el.style.color = ok ? '#065f46' : '#7f1d1d';
+}
+
+async function checkBackend() {
+    const pingUrl = (typeof API_ROOT !== 'undefined' ? API_ROOT : '') + '/api/estatisticas';
+    try {
+        const controller = new AbortController();
+        const t = setTimeout(() => controller.abort(), 2500);
+        const res = await fetch(pingUrl, { signal: controller.signal });
+        clearTimeout(t);
+        if (res.ok) {
+            backendOnline = true; mockMode = false; setBackendStatus('Backend: disponível', true);
+            return true;
+        }
+    } catch (e) {}
+    backendOnline = false; mockMode = true; setBackendStatus('Backend: indisponível — modo mock ativado', false);
+    enableMockMode();
+    return false;
+}
+
+function enableMockMode() {
+    if (!localStorage.getItem('mock_db')) localStorage.setItem('mock_db', JSON.stringify({}));
+    if (!localStorage.getItem('mock_history')) localStorage.setItem('mock_history', JSON.stringify([]));
+}
+
+function getMockDb() { return JSON.parse(localStorage.getItem('mock_db') || '{}'); }
+function saveMockDb(db) { localStorage.setItem('mock_db', JSON.stringify(db)); }
+function saveMockSnapshot() { const h = JSON.parse(localStorage.getItem('mock_history')||'[]'); h.push(localStorage.getItem('mock_db')||'{}'); while(h.length>10) h.shift(); localStorage.setItem('mock_history', JSON.stringify(h)); }
+function undoMock() { const h = JSON.parse(localStorage.getItem('mock_history')||'[]'); if (!h.length) return false; const last = h.pop(); localStorage.setItem('mock_history', JSON.stringify(h)); localStorage.setItem('mock_db', last); return true; }
+
+async function mockConsultar(cep) {
+    const key = (cep || '').replace(/\D/g,'');
+    const db = getMockDb();
+    if (db[key]) {
+        db[key].consultas = (db[key].consultas||0) + 1; saveMockDb(db);
+        return { fonte: 'mock_db', dados: db[key], coords: db[key].coords || null };
+    }
+    // cria um registro fictício
+    const fake = { cep: cep, street: 'Rua Exemplo', district: 'Bairro Teste', city: 'Cidade Teste', uf: 'SP', complement: '' };
+    db[key] = { ...fake, consultas: 1 };
+    saveMockDb(db);
+    return { fonte: 'mock_api', dados: db[key], coords: null };
+}
+
+function setResultado(tipo, html) {
+    const box = document.getElementById('resultadoCEP');
+    if (!box) return;
+    box.classList.remove('ok', 'err');
+    if (tipo === 'ok') box.classList.add('ok');
+    if (tipo === 'err') box.classList.add('err');
+    box.innerHTML = html;
+}
+
+async function consultarCEP() {
+    const cep = (document.getElementById('cepInput')||{}).value?.trim();
+    if (!cep) { setResultado('err', '<b>Ops:</b> digita um CEP primeiro 🙂'); return; }
+    setResultado('', 'Buscando...');
+
+    if (mockMode) {
+        const data = await mockConsultar(cep);
+        const d = data.dados || {};
+        setResultado('ok', `<div><div><b>Fonte:</b> ${data.fonte}</div><div><b>CEP:</b> ${d.cep || '-'} | <b>UF:</b> ${d.uf || '-'}</div><div><b>Endereço:</b> ${d.street || '-'} — ${d.district || '-'}</div><div><b>Cidade:</b> ${d.city || '-'}</div></div>`);
+        carregarEstatisticas(); atualizarTabelaCeps();
+        return;
+    }
+
+    try {
+        const response = await fetch((API_ROOT||'') + '/api/consulta/' + encodeURIComponent(cep));
+        const contentType = response.headers.get('content-type') || '';
+        const data = contentType.includes('application/json') ? await response.json() : { erro: await response.text() };
+        if (response.ok) {
+            const d = data.dados || {};
+            const fonte = data.fonte || 'desconhecida';
+            setResultado('ok', `<div><div><b>Fonte:</b> ${fonte}</div><div><b>CEP:</b> ${d.cep || '-'} | <b>UF:</b> ${d.uf || '-'}</div><div><b>Endereço:</b> ${d.street || '-'} — ${d.district || '-'}</div><div><b>Cidade:</b> ${d.city || '-'}</div></div>`);
+            carregarEstatisticas(); atualizarTabelaCeps();
+            if (data.coords && data.coords.lat && data.coords.lon) showOnMap(data.coords.lat, data.coords.lon, `CEP: ${d.cep || cep}`);
+        } else {
+            setResultado('err', `<b>Erro:</b> ${data.erro || 'Falha ao consultar o CEP'}`);
+        }
+    } catch (e) {
+        setResultado('err', '<b>Erro na comunicação com a API.</b> Inicie o Flask (`python app.py`) ou use o Live Server no modo mock.');
+        // ativa mock para permitir testes rápidos
+        backendOnline = false; mockMode = true; enableMockMode(); setBackendStatus('Backend: indisponível — modo mock ativado', false);
+    }
+}
+
+async function carregarEstatisticas() {
+    if (mockMode) {
+        const db = getMockDb();
+        const items = Object.values(db || {});
+        if (!items.length) {
+            document.getElementById('kpiCeps').textContent = '0';
+            document.getElementById('kpiConsultas').textContent = '0';
+            document.getElementById('kpiUF').textContent = '-';
+            document.getElementById('tabelaRanking').innerHTML = `<tr><td colspan="2" style="color:var(--muted);">Nenhum dado para analisar ainda.</td></tr>`;
+            document.getElementById('boxResumo').innerHTML = `<span class="small">Nenhum dado para analisar ainda.</span>`;
+            renderGrafico({}, true);
+            return;
+        }
+
+        const total_consultas = items.reduce((s,i)=>s+(i.consultas||0),0);
+        const ranking = items.reduce((acc,i)=>{ acc[i.uf]=(acc[i.uf]||0)+(i.consultas||0); return acc; },{});
+        const estado_mais_buscado = Object.keys(ranking).sort((a,b)=>ranking[b]-ranking[a])[0] || '-';
+        document.getElementById('kpiCeps').textContent = items.length;
+        document.getElementById('kpiConsultas').textContent = total_consultas;
+        document.getElementById('kpiUF').textContent = estado_mais_buscado;
+        document.getElementById('boxResumo').innerHTML = `<div><div><b>Média de buscas por CEP:</b> ${(total_consultas/items.length).toFixed(2)}</div></div>`;
+        const entries = Object.entries(ranking).sort((a,b)=>b[1]-a[1]);
+        document.getElementById('tabelaRanking').innerHTML = entries.length ? entries.map(([uf,q])=>`<tr><td><b>${uf}</b></td><td>${q}</td></tr>`).join('') : `<tr><td colspan="2" style="color:var(--muted);">Sem dados ainda.</td></tr>`;
+        renderGrafico(ranking, false);
+        return;
+    }
+
+    try {
+        const response = await fetch((API_ROOT||'') + '/api/estatisticas');
+        const contentType = response.headers.get('content-type') || '';
+        const data = contentType.includes('application/json') ? await response.json() : { erro: await response.text() };
+        if (!response.ok) { document.getElementById('boxResumo').innerHTML = `<span class="small" style="color:var(--bad)"><b>Erro:</b> ${data.erro || 'Falha ao obter estatísticas'}</span>`; return; }
+        if (data.mensagem) {
+            document.getElementById('kpiCeps').textContent = '0';
+            document.getElementById('kpiConsultas').textContent = '0';
+            document.getElementById('kpiUF').textContent = '-';
+            document.getElementById('tabelaRanking').innerHTML = `<tr><td colspan="2" style="color:var(--muted);">${data.mensagem}</td></tr>`;
+            document.getElementById('boxResumo').innerHTML = `<span class="small">${data.mensagem}</span>`;
+            renderGrafico({}, true); return;
+        }
+        document.getElementById('kpiCeps').textContent = data.total_ceps_unicos ?? 0;
+        document.getElementById('kpiConsultas').textContent = data.total_consultas_realizadas ?? 0;
+        document.getElementById('kpiUF').textContent = data.estado_mais_buscado ?? '-';
+        document.getElementById('boxResumo').innerHTML = `<div><div><b>Média de buscas por CEP:</b> ${data.media_buscas_por_cep ?? 0}</div><div class="small">A média é calculada por: total de consultas / total de CEPs únicos.</div></div>`;
+        const ranking = data.ranking_estados || {};
+        const entries = Object.entries(ranking).sort((a,b) => b[1]-a[1]);
+        if (entries.length === 0) document.getElementById('tabelaRanking').innerHTML = `<tr><td colspan="2" style="color:var(--muted);">Sem dados ainda.</td></tr>`;
+        else document.getElementById('tabelaRanking').innerHTML = entries.map(([uf, qtd]) => `<tr><td><b>${uf}</b></td><td>${qtd}</td></tr>`).join('');
+        renderGrafico(ranking, false);
+    } catch (e) {
+        document.getElementById('boxResumo').innerHTML = `<span class="small" style="color:var(--bad)"><b>Erro na comunicação com a API.</b></span>`;
+    }
+}
+
+function renderGrafico(ranking, vazio) {
+    const ctx = document.getElementById('ufChart');
+    const fallback = document.getElementById('chartFallback');
+    if (typeof Chart === 'undefined') { if (fallback) fallback.style.display = 'block'; return; }
+    if (fallback) fallback.style.display = 'none';
+    const labels = Object.keys(ranking || {});
+    const values = Object.values(ranking || {});
+    const finalLabels = (labels.length ? labels : ['Sem dados']);
+    const finalValues = (values.length ? values : [0]);
+    if (ufChartInstance) ufChartInstance.destroy();
+    ufChartInstance = new Chart(ctx, { type: 'bar', data: { labels: finalLabels, datasets: [{ label: 'Quantidade por UF', data: finalValues }] }, options: { responsive: true, plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true } } } });
+}
+
+function exportarCSV() {
+    if (mockMode) {
+        // Exporta CSV a partir do mock_db
+        const db = getMockDb();
+        const rows = [['CEP','Logradouro','Bairro','Cidade','UF','Total Consultas']];
+        Object.values(db).forEach(d => rows.push([d.cep,d.street,d.district,d.city,d.uf,d.consultas||0]));
+        const csv = rows.map(r => r.map(c => '"'+String(c).replace(/"/g,'""')+'"').join(',')).join('\n');
+        const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a'); a.href = url; a.download = 'relatorio_ceps_mock.csv'; document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
+        return;
+    }
+    window.location.href = (API_ROOT||'') + '/api/exportar';
+}
+
+async function atualizarTabelaCeps() {
+    if (mockMode) {
+        const db = getMockDb();
+        const items = Object.entries(db).map(([k,v])=>({ cep_key: k, cep: v.cep, street: v.street, district: v.district, city: v.city, uf: v.uf, consultas: v.consultas || 0, coords: v.coords }));
+        const tbody = document.getElementById('tabelaCepsBody'); if (!tbody) return;
+        if (!items.length) { tbody.innerHTML = `<tr><td colspan="6" style="color:var(--muted);">Sem dados ainda.</td></tr>`; return; }
+        tbody.innerHTML = items.map(item=>{ const endereco = (item.street && item.district) ? `${item.street} — ${item.district}` : (item.street || item.district || '-'); return `
+                <tr>
+                    <td><b>${item.cep || item.cep_key}</b></td>
+                    <td>${endereco}</td>
+                    <td>${item.city || '-'}</td>
+                    <td>${item.uf || '-'}</td>
+                    <td>${item.consultas ?? 0}</td>
+                    <td>
+                        <button class="btn btn-ghost" onclick="removerCepFromTable('${item.cep_key}')">Remover</button>
+                        <button class="btn" onclick="showCepOnMap('${item.cep_key}')">Ver</button>
+                    </td>
+                </tr>`; }).join('');
+        return;
+    }
+
+    try {
+        const res = await fetch((API_ROOT||'') + '/api/ceps');
+        const data = await res.json();
+        const items = data.items || [];
+        const tbody = document.getElementById('tabelaCepsBody'); if (!tbody) return;
+        if (items.length === 0) { tbody.innerHTML = `<tr><td colspan="6" style="color:var(--muted);">Sem dados ainda.</td></tr>`; return; }
+        tbody.innerHTML = items.map(item => {
+            const endereco = (item.street && item.district) ? `${item.street} — ${item.district}` : (item.street || item.district || '-');
+            return `
+                <tr>
+                    <td><b>${item.cep || item.cep_key}</b></td>
+                    <td>${endereco}</td>
+                    <td>${item.city || '-'}</td>
+                    <td>${item.uf || '-'}</td>
+                    <td>${item.consultas ?? 0}</td>
+                    <td>
+                        <button class="btn btn-ghost" onclick="removerCepFromTable('${item.cep_key}')">Remover</button>
+                        <button class="btn" onclick="showCepOnMap('${item.cep_key}')">Ver</button>
+                    </td>
+                </tr>`;
+        }).join('');
+    } catch (e) { console.error('Erro ao buscar ceps', e); }
+}
+
+async function removerCepFromTable(cepKey) {
+    if (!confirm('Confirma remover o CEP ' + cepKey + ' da base?')) return;
+    if (mockMode) {
+        saveMockSnapshot(); const db = getMockDb(); delete db[cepKey]; saveMockDb(db); setResultado('ok', '<span class="small">CEP removido (mock).</span>'); carregarEstatisticas(); atualizarTabelaCeps(); return;
+    }
+    try {
+        const res = await fetch((API_ROOT||'') + '/api/cep/' + encodeURIComponent(cepKey), { method: 'DELETE' });
+        const contentType = res.headers.get('content-type') || '';
+        const data = contentType.includes('application/json') ? await res.json() : { erro: await res.text() };
+        if (res.ok) {
+            setResultado('ok', `<span class="small">${data.mensagem || 'CEP removido.'}</span>`);
+            carregarEstatisticas(); atualizarTabelaCeps();
+        } else {
+            setResultado('err', `<b>Erro:</b> ${data.erro || 'Falha ao remover CEP.'}`);
+        }
+    } catch (e) {
+        setResultado('err', '<b>Erro na comunicação com a API.</b>');
+    }
+}
+
+let map = null; let mapMarker = null;
+function initMap() { if (typeof L === 'undefined') return; if (map) return; map = L.map('map').setView([-14.2350, -51.9253], 4); L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution: '&copy; OpenStreetMap contributors' }).addTo(map); }
+function showOnMap(lat, lon, label = '') { if (typeof L === 'undefined') return; initMap(); if (!map) return; if (mapMarker) map.removeLayer(mapMarker); mapMarker = L.marker([lat, lon]).addTo(map).bindPopup(label || '').openPopup(); map.setView([lat, lon], 14); }
+
+async function showCepOnMap(cepKey) {
+    if (mockMode) {
+        const db = getMockDb(); const v = db[cepKey]; if (!v) { setResultado('err','<b>Erro:</b> CEP não encontrado no mock.'); return; } if (v.coords) { showOnMap(v.coords.lat, v.coords.lon, `CEP: ${v.cep}`); return; } setResultado('err','<b>Erro:</b> coords não disponíveis no mock.'); return;
+    }
+    try {
+        const gres = await fetch((API_ROOT||'') + '/api/geocode/' + encodeURIComponent(cepKey));
+        if (!gres.ok) { const gdata = await gres.json().catch(()=>({})); setResultado('err', `<b>Erro:</b> ${gdata.erro || 'Não foi possível geocodificar.'}`); return; }
+        const coords = await gres.json(); if (coords && coords.lat && coords.lon) { showOnMap(coords.lat, coords.lon, `CEP: ${cepKey}`); }
+    } catch (e) { console.error(e); setResultado('err', '<b>Erro ao obter coordenadas.</b>'); }
+}
+
+async function resetAll() {
+    if (!confirm('Confirma resetar toda a base? Esta ação apaga todos os CEPs.')) return;
+    if (mockMode) { saveMockSnapshot(); saveMockDb({}); setResultado('ok','<span class="small">Base resetada (mock).</span>'); carregarEstatisticas(); atualizarTabelaCeps(); return; }
+    try { const res = await fetch((API_ROOT||'') + '/api/reset', { method: 'POST' }); const data = await res.json(); if (res.ok) { setResultado('ok', `<span class="small">${data.mensagem || 'Base resetada.'}</span>`); carregarEstatisticas(); atualizarTabelaCeps(); } else { setResultado('err', `<b>Erro:</b> ${data.erro || 'Falha ao resetar.'}`); } } catch (e) { setResultado('err','<b>Erro na comunicação com a API.</b>'); }
+}
+
+async function resetRank() {
+    if (!confirm('Confirma zerar todos os contadores de consultas (mantém os CEPs)?')) return;
+    if (mockMode) { saveMockSnapshot(); const db = getMockDb(); Object.keys(db).forEach(k=>db[k].consultas=0); saveMockDb(db); setResultado('ok','<span class="small">Contadores zerados (mock).</span>'); carregarEstatisticas(); atualizarTabelaCeps(); return; }
+    try { const res = await fetch((API_ROOT||'') + '/api/reset_rank', { method: 'POST' }); const data = await res.json(); if (res.ok) { setResultado('ok', `<span class="small">${data.mensagem || 'Contadores zerados.'}</span>`); carregarEstatisticas(); atualizarTabelaCeps(); } else { setResultado('err', `<b>Erro:</b> ${data.erro || 'Falha ao resetar contadores.'}`); } } catch (e) { setResultado('err','<b>Erro na comunicação com a API.</b>'); }
+}
+
+async function undoLast() {
+    if (!confirm('Deseja desfazer a última alteração (undo)?')) return;
+    if (mockMode) { const ok = undoMock(); if (ok) { setResultado('ok','<span class="small">Recuperação realizada (mock).</span>'); carregarEstatisticas(); atualizarTabelaCeps(); } else setResultado('err','<b>Erro:</b> nenhum backup disponível (mock).'); return; }
+    try { const res = await fetch((API_ROOT||'') + '/api/undo', { method: 'POST' }); const data = await res.json(); if (res.ok) { setResultado('ok', `<span class="small">${data.mensagem || 'Recuperação realizada.'}</span>`); carregarEstatisticas(); atualizarTabelaCeps(); } else { setResultado('err', `<b>Erro:</b> ${data.erro || 'Falha ao recuperar.'}`); } } catch (e) { setResultado('err','<b>Erro na comunicação com a API.</b>'); }
+}
+
+async function removerCEPManual() {
+    const cep = document.getElementById('cepRemoveInput').value.trim();
+    if (!cep) { setResultado('err', '<b>Informe um CEP para remover.</b>'); return; }
+    if (!confirm('Confirma remover o CEP ' + cep + ' da base?')) return;
+    if (mockMode) { const key = cep.replace(/\D/g,''); saveMockSnapshot(); const db = getMockDb(); delete db[key]; saveMockDb(db); setResultado('ok','<span class="small">CEP removido (mock).</span>'); document.getElementById('cepRemoveInput').value=''; carregarEstatisticas(); atualizarTabelaCeps(); return; }
+    try { const res = await fetch((API_ROOT||'') + '/api/cep/' + encodeURIComponent(cep), { method: 'DELETE' }); const contentType = res.headers.get('content-type') || ''; const data = contentType.includes('application/json') ? await res.json() : { erro: await res.text() }; if (res.ok) { setResultado('ok', `<span class="small">${data.mensagem || 'CEP removido.'}</span>`); document.getElementById('cepRemoveInput').value = ''; carregarEstatisticas(); atualizarTabelaCeps(); } else { setResultado('err', `<b>Erro:</b> ${data.erro || 'Falha ao remover CEP.'}`); } } catch (e) { setResultado('err','<b>Erro na comunicação com a API.</b>'); }
+}
+
+document.addEventListener('DOMContentLoaded', async () => {
+    await checkBackend();
+    try { carregarEstatisticas(); atualizarTabelaCeps(); const cepInput = document.getElementById('cepInput'); if (cepInput) cepInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') consultarCEP(); }); } catch (e) { console.error(e); }
+});
+</script>
+    </body>
+</html>

@@ -1,0 +1,504 @@
+<!doctype html>
+<html lang="pt-br">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width,initial-scale=1" />
+        <title>Dashboard BrasilCEP</title>
+
+        <!-- Gráfico (se a escola bloquear CDN, o resto do dashboard continua funcionando) -->
+                <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+                <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
+                <!-- Fallback para Live Server (quando o template não for processado pelo Flask) -->
+                <link rel="stylesheet" href="/static/styles.css">
+                <link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css">
+                <script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
+                <script>
+                    // Compatibilidade Live Server: quando a página for servida por :5500,
+                    // apontar as chamadas para o backend Flask em :5000
+                    const API_ROOT = (window.location.port === '5500' || window.location.port === '5501') ? 'http://127.0.0.1:5000' : '';
+                </script>
+    </head>
+
+    <body>
+        <div class="wrap">
+            <div class="topbar">
+                <div class="title">
+                    <h1>Dashboard BrasilCEP</h1>
+                    <p>Consulta de CEP com cache (dicionário/hash) +
+                        estatísticas por UF + exportação CSV</p>
+                </div>
+                <span class="badge"><span class="dot"></span> API local:
+                    <b>&nbsp;/api/*</b></span>
+            </div>
+
+            <div class="panel">
+                <div class="row">
+                    <div class="input">
+                        <input id="cepInput" type="text"
+                            placeholder="Digite um CEP (ex: 32641-540 ou 32641540)" />
+                    </div>
+                    <button class="btn btn-primary"
+                        onclick="consultarCEP()">Consultar</button>
+                    <button class="btn"
+                        onclick="carregarEstatisticas()">Atualizar
+                        estatísticas</button>
+                    <button class="btn btn-ghost"
+                        onclick="exportarCSV()">Exportar CSV</button>
+                </div>
+                <div class="hint">Dica: pode digitar com hífen. O servidor
+                    valida o formato.</div>
+
+                <div id="resultadoCEP" class="result">
+                    <span class="small">Resultado da consulta vai aparecer
+                        aqui.</span>
+                </div>
+
+                <div class="cards">
+                    <div class="card">
+                        <div class="k">Total de CEPs únicos</div>
+                        <div class="v" id="kpiCeps">0</div>
+                    </div>
+                <div class="row mt-12">
+                    <div class="input" style="min-width:220px;">
+                        <input id="cepRemoveInput" type="text" placeholder="CEP para remover (ex: 32641-540)" />
+                    </div>
+                    <button class="btn btn-ghost" onclick="removerCEPManual()">Remover CEP</button>
+                    <button class="btn" onclick="resetRank()">Resetar contadores</button>
+                    <button class="btn btn-ghost" onclick="resetAll()">Resetar base</button>
+                    <button class="btn btn-primary" onclick="undoLast()">Desfazer </button>
+                </div>
+                    <div class="card">
+                        <div class="k">Total de consultas</div>
+                        <div class="v" id="kpiConsultas">0</div>
+                    </div>
+                    <div class="card">
+                        <div class="k">UF mais buscada</div>
+                        <div class="v" id="kpiUF">-</div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="grid">
+                <div class="panel">
+                    <h3 class="h3-tight">Ranking por UF</h3>
+                    <div class="small">Mostra quantas consultas/CEPs foram
+                        registrados por estado (UF).</div>
+
+                    <div class="two">
+                        <div class="chartbox">
+                            <canvas id="ufChart" height="130"></canvas>
+                            <div id="chartFallback" class="small">
+                                Não deu pra carregar o gráfico (provável
+                                bloqueio de internet/CDN). A tabela abaixo
+                                continua funcionando.
+                            </div>
+                        </div>
+
+                        <table>
+                            <thead>
+                                <tr>
+                                    <th>UF</th>
+                                    <th>Quantidade</th>
+                                </tr>
+                            </thead>
+                            <tbody id="tabelaRanking">
+                                <tr><td colspan="2"
+                                        style="color:var(--muted);">Sem dados
+                                        ainda.</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+
+                <div class="panel">
+                    <h3 class="h3-tight">Resumo da análise</h3>
+                    <div class="small">Média de buscas por CEP e total
+                        geral.</div>
+
+                    <div class="result" id="boxResumo">
+                        <span class="small">Clique em “Atualizar estatísticas”
+                            depois de consultar alguns CEPs.</span>
+                    </div>
+
+                    <div class="small mt-12">
+                        Atalhos úteis:
+                        <div class="mt-6">
+                            <a href="#" class="badge mr-6" onclick="shortcutConsulta(event)">/api/consulta/&lt;cep&gt;</a>
+                            <a href="#" class="badge mr-6" onclick="carregarEstatisticas();return false;">/api/estatisticas</a>
+                            <a href="#" class="badge" onclick="exportarCSV();return false;">/api/exportar</a>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            <div class="panel mt-12">
+                <h3 class="h3-tight">CEPs Registrados</h3>
+                <div class="small">Lista de CEPs consultados e armazenados localmente. Use as ações para remover.</div>
+
+                <div class="two" style="margin-top:12px;">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>CEP</th>
+                                <th>Endereço</th>
+                                <th>Cidade</th>
+                                <th>UF</th>
+                                <th>Consultas</th>
+                                <th>Ações</th>
+                            </tr>
+                        </thead>
+                        <tbody id="tabelaCepsBody">
+                            <tr><td colspan="6" style="color:var(--muted);">Sem dados ainda.</td></tr>
+                        </tbody>
+                    </table>
+                    <div id="map" style="height:320px; margin-top:12px; border-radius:12px; overflow:hidden;"></div>
+                </div>
+            </div>
+        </div>
+
+        <script>
+  // Mantém compatibilidade: mesmas rotas relativas do seu projeto (Flask em :5000)
+let ufChartInstance = null;
+
+function setResultado(tipo, html) {
+    const box = document.getElementById('resultadoCEP');
+    box.classList.remove('ok', 'err');
+    if (tipo === 'ok') box.classList.add('ok');
+    if (tipo === 'err') box.classList.add('err');
+    box.innerHTML = html;
+}
+
+async function consultarCEP() {
+    const cep = document.getElementById('cepInput').value.trim();
+    if (!cep) {
+    setResultado('err', '<b>Ops:</b> digita um CEP primeiro 🙂');
+    return;
+    }
+
+    setResultado('', 'Buscando...');
+
+    try {
+    const response = await fetch(API_ROOT + '/api/consulta/' + encodeURIComponent(cep));
+    const contentType = response.headers.get('content-type') || '';
+    const data = contentType.includes('application/json')
+        ? await response.json()
+        : { erro: await response.text() };
+
+    if (response.ok) {
+        const d = data.dados || {};
+        const fonte = data.fonte || 'desconhecida';
+        setResultado('ok',
+        `<div>
+            <div><b>Fonte:</b> ${fonte}</div>
+            <div><b>CEP:</b> ${d.cep || '-'} | <b>UF:</b> ${d.uf || '-'}</div>
+            <div><b>Endereço:</b> ${d.street || '-'} — ${d.district || '-'}</div>
+            <div><b>Cidade:</b> ${d.city || '-'} ${d.complement ? ('| <b>Comp.:</b> ' + d.complement) : ''}</div>
+        </div>`
+        );
+        // atualiza estatísticas automaticamente depois de uma consulta válida
+        carregarEstatisticas();
+        atualizarTabelaCeps();
+        if (data.coords && data.coords.lat && data.coords.lon) {
+            showOnMap(data.coords.lat, data.coords.lon, `CEP: ${d.cep || cep}`);
+        }
+    } else {
+        setResultado('err', `<b>Erro:</b> ${data.erro || 'Falha ao consultar o CEP'}`);
+    }
+
+    } catch (e) {
+    setResultado('err', '<b>Erro na comunicação com a API.</b> Verifique se o Flask está rodando em http://127.0.0.1:5000');
+    }
+}
+
+function shortcutConsulta(e) {
+    if (e && typeof e.preventDefault === 'function') e.preventDefault();
+    const cep = prompt('Digite um CEP para consultar (ex: 32641-540):');
+    if (!cep) return;
+    const input = document.getElementById('cepInput');
+    if (input) {
+        input.value = cep;
+        consultarCEP();
+    }
+}
+
+async function carregarEstatisticas() {
+    try {
+    const response = await fetch(API_ROOT + '/api/estatisticas');
+    const contentType = response.headers.get('content-type') || '';
+    const data = contentType.includes('application/json')
+        ? await response.json()
+        : { erro: await response.text() };
+
+    if (!response.ok) {
+        document.getElementById('boxResumo').innerHTML =
+        `<span class="small" style="color:var(--bad)"><b>Erro:</b> ${data.erro || 'Falha ao obter estatísticas'}</span>`;
+        return;
+    }
+
+      // Quando não tem nada ainda
+    if (data.mensagem) {
+        document.getElementById('kpiCeps').textContent = '0';
+        document.getElementById('kpiConsultas').textContent = '0';
+        document.getElementById('kpiUF').textContent = '-';
+        document.getElementById('tabelaRanking').innerHTML =
+        `<tr><td colspan="2" style="color:var(--muted);">${data.mensagem}</td></tr>`;
+        document.getElementById('boxResumo').innerHTML =
+        `<span class="small">${data.mensagem}</span>`;
+        renderGrafico({}, true);
+        return;
+    }
+
+      // KPIs
+    document.getElementById('kpiCeps').textContent = data.total_ceps_unicos ?? 0;
+    document.getElementById('kpiConsultas').textContent = data.total_consultas_realizadas ?? 0;
+    document.getElementById('kpiUF').textContent = data.estado_mais_buscado ?? '-';
+
+      // Resumo
+    document.getElementById('boxResumo').innerHTML =
+        `<div>
+        <div><b>Média de buscas por CEP:</b> ${data.media_buscas_por_cep ?? 0}</div>
+        <div class="small">A média é calculada por: total de consultas / total de CEPs únicos.</div>
+        </div>`;
+
+      // Ranking
+    const ranking = data.ranking_estados || {};
+    const entries = Object.entries(ranking).sort((a,b) => b[1]-a[1]);
+
+    if (entries.length === 0) {
+        document.getElementById('tabelaRanking').innerHTML =
+        `<tr><td colspan="2" style="color:var(--muted);">Sem dados ainda.</td></tr>`;
+    } else {
+        document.getElementById('tabelaRanking').innerHTML = entries.map(([uf, qtd]) =>
+        `<tr><td><b>${uf}</b></td><td>${qtd}</td></tr>`
+        ).join('');
+    }
+
+    renderGrafico(ranking, false);
+
+    } catch (e) {
+    document.getElementById('boxResumo').innerHTML =
+        `<span class="small" style="color:var(--bad)"><b>Erro na comunicação com a API.</b></span>`;
+    }
+}
+
+function renderGrafico(ranking, vazio) {
+    const ctx = document.getElementById('ufChart');
+    const fallback = document.getElementById('chartFallback');
+
+    // Se Chart.js não carregar, não quebra o dashboard
+    if (typeof Chart === 'undefined') {
+    fallback.style.display = 'block';
+    return;
+    }
+    fallback.style.display = 'none';
+
+    const labels = Object.keys(ranking || {});
+    const values = Object.values(ranking || {});
+
+    // Se vazio, evita erro e desenha algo neutro
+    const finalLabels = (labels.length ? labels : ['Sem dados']);
+    const finalValues = (values.length ? values : [0]);
+
+    // destroy anterior
+    if (ufChartInstance) ufChartInstance.destroy();
+
+    ufChartInstance = new Chart(ctx, {
+    type: 'bar',
+    data: {
+        labels: finalLabels,
+        datasets: [{
+        label: 'Quantidade por UF',
+        data: finalValues
+        }]
+    },
+    options: {
+        responsive: true,
+        plugins: {
+        legend: { display: false }
+        },
+        scales: {
+        y: { beginAtZero: true }
+        }
+    }
+    });
+}
+
+function exportarCSV() {
+    // Mantém a rota exatamente como seu backend já tem
+    window.location.href = API_ROOT + '/api/exportar';
+}
+
+async function atualizarTabelaCeps() {
+    try {
+        const res = await fetch(API_ROOT + '/api/ceps');
+        const data = await res.json();
+        const items = data.items || [];
+        const tbody = document.getElementById('tabelaCepsBody');
+        if (!tbody) return;
+
+        if (items.length === 0) {
+            tbody.innerHTML = `<tr><td colspan="6" style="color:var(--muted);">Sem dados ainda.</td></tr>`;
+            return;
+        }
+
+        tbody.innerHTML = items.map(item => {
+            const endereco = (item.street && item.district) ? `${item.street} — ${item.district}` : (item.street || item.district || '-');
+            return `
+                <tr>
+                    <td><b>${item.cep || item.cep_key}</b></td>
+                    <td>${endereco}</td>
+                    <td>${item.city || '-'}</td>
+                    <td>${item.uf || '-'}</td>
+                    <td>${item.consultas ?? 0}</td>
+                    <td>
+                        <button class="btn btn-ghost" onclick="removerCepFromTable('${item.cep_key}')">Remover</button>
+                        <button class="btn" onclick="showCepOnMap('${item.cep_key}')">Ver</button>
+                    </td>
+                </tr>`;
+        }).join('');
+    } catch (e) {
+        console.error('Erro ao buscar ceps', e);
+    }
+}
+
+async function removerCepFromTable(cepKey) {
+    if (!confirm('Confirma remover o CEP ' + cepKey + ' da base?')) return;
+    try {
+        const res = await fetch(API_ROOT + '/api/cep/' + encodeURIComponent(cepKey), { method: 'DELETE' });
+        const contentType = res.headers.get('content-type') || '';
+        const data = contentType.includes('application/json') ? await res.json() : { erro: await res.text() };
+        if (res.ok) {
+            setResultado('ok', `<span class="small">${data.mensagem || 'CEP removido.'}</span>`);
+            carregarEstatisticas();
+            atualizarTabelaCeps();
+        } else {
+            setResultado('err', `<b>Erro:</b> ${data.erro || 'Falha ao remover CEP.'}`);
+        }
+    } catch (e) {
+        setResultado('err', '<b>Erro na comunicação com a API.</b>');
+    }
+}
+
+// Map (Leaflet) helpers
+let map = null;
+let mapMarker = null;
+function initMap() {
+    if (typeof L === 'undefined') return;
+    if (map) return;
+    map = L.map('map').setView([-14.2350, -51.9253], 4); // Brasil central
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        attribution: '&copy; OpenStreetMap contributors'
+    }).addTo(map);
+}
+
+function showOnMap(lat, lon, label = '') {
+    if (typeof L === 'undefined') return;
+    initMap();
+    if (!map) return;
+    if (mapMarker) map.removeLayer(mapMarker);
+    mapMarker = L.marker([lat, lon]).addTo(map).bindPopup(label || '').openPopup();
+    map.setView([lat, lon], 14);
+}
+
+async function showCepOnMap(cepKey) {
+    try {
+        // tenta buscar coords diretamente pela rota de geocode (usa cache quando disponível)
+        const gres = await fetch(API_ROOT + '/api/geocode/' + encodeURIComponent(cepKey));
+        if (!gres.ok) {
+            const gdata = await gres.json().catch(()=>({}));
+            setResultado('err', `<b>Erro:</b> ${gdata.erro || 'Não foi possível geocodificar.'}`);
+            return;
+        }
+        const coords = await gres.json();
+        if (coords && coords.lat && coords.lon) {
+            showOnMap(coords.lat, coords.lon, `CEP: ${cepKey}`);
+        }
+    } catch (e) {
+        console.error(e);
+        setResultado('err', '<b>Erro ao obter coordenadas.</b>');
+    }
+}
+
+// Funções administrativas (ligam para as novas rotas do backend)
+async function resetAll() {
+    if (!confirm('Confirma resetar toda a base? Esta ação apaga todos os CEPs.')) return;
+    try {
+        const res = await fetch(API_ROOT + '/api/reset', { method: 'POST' });
+        const data = await res.json();
+        if (res.ok) {
+            setResultado('ok', `<span class="small">${data.mensagem || 'Base resetada.'}</span>`);
+                carregarEstatisticas();
+                atualizarTabelaCeps();
+        } else {
+            setResultado('err', `<b>Erro:</b> ${data.erro || 'Falha ao resetar.'}`);
+        }
+    } catch (e) {
+        setResultado('err', '<b>Erro na comunicação com a API.</b>');
+    }
+}
+
+async function resetRank() {
+    if (!confirm('Confirma zerar todos os contadores de consultas (mantém os CEPs)?')) return;
+    try {
+        const res = await fetch(API_ROOT + '/api/reset_rank', { method: 'POST' });
+        const data = await res.json();
+        if (res.ok) {
+                setResultado('ok', `<span class="small">${data.mensagem || 'Contadores zerados.'}</span>`);
+                carregarEstatisticas();
+                atualizarTabelaCeps();
+        } else {
+            setResultado('err', `<b>Erro:</b> ${data.erro || 'Falha ao resetar contadores.'}`);
+        }
+    } catch (e) {
+        setResultado('err', '<b>Erro na comunicação com a API.</b>');
+    }
+}
+
+async function undoLast() {
+    if (!confirm('Deseja desfazer a última alteração (undo)?')) return;
+    try {
+        const res = await fetch(API_ROOT + '/api/undo', { method: 'POST' });
+        const data = await res.json();
+        if (res.ok) {
+                setResultado('ok', `<span class="small">${data.mensagem || 'Recuperação realizada.'}</span>`);
+                carregarEstatisticas();
+                atualizarTabelaCeps();
+        } else {
+            setResultado('err', `<b>Erro:</b> ${data.erro || 'Falha ao recuperar.'}`);
+        }
+    } catch (e) {
+        setResultado('err', '<b>Erro na comunicação com a API.</b>');
+    }
+}
+
+async function removerCEPManual() {
+    const cep = document.getElementById('cepRemoveInput').value.trim();
+    if (!cep) { setResultado('err', '<b>Informe um CEP para remover.</b>'); return; }
+    if (!confirm('Confirma remover o CEP ' + cep + ' da base?')) return;
+    try {
+        const res = await fetch(API_ROOT + '/api/cep/' + encodeURIComponent(cep), { method: 'DELETE' });
+        const contentType = res.headers.get('content-type') || '';
+        const data = contentType.includes('application/json') ? await res.json() : { erro: await res.text() };
+        if (res.ok) {
+            setResultado('ok', `<span class="small">${data.mensagem || 'CEP removido.'}</span>`);
+            document.getElementById('cepRemoveInput').value = '';
+            carregarEstatisticas();
+            atualizarTabelaCeps();
+        } else {
+            setResultado('err', `<b>Erro:</b> ${data.erro || 'Falha ao remover CEP.'}`);
+        }
+    } catch (e) {
+        setResultado('err', '<b>Erro na comunicação com a API.</b>');
+    }
+}
+
+    // Carrega estatísticas e tabela quando abrir a página
+carregarEstatisticas();
+atualizarTabelaCeps();
+
+    // Enter no input consulta
+document.getElementById('cepInput').addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') consultarCEP();
+});
+</script>
+    </body>
+</html>
