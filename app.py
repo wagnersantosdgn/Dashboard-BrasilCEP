@@ -1,5 +1,5 @@
 from flask import Flask, request, jsonify, render_template, Response #pip install flask, eu importei os módulos necessários do Flask para criar a aplicação web, lidar com requisições, retornar respostas JSON, renderizar templates HTML e gerar respostas customizadas (como arquivos CSV).
-from flask_cors import CORS #pip install flask-cors, eu iportei para lidar com CORS e permitir chamadas do Live Server (porta 5500) para as rotas /api/*.
+from flask_cors import CORS #pip install flask-cors, eu importei para lidar com CORS e permitir chamadas do Live Server (porta 5500) para as rotas /api/*.
 import brazilcep #pip install brazilcep, eu importei a biblioteca para facilitar as consultas de CEPs e tratamento de erros específicos.
 from brazilcep import exceptions #eu importei as exceptions para lidar com erros específicos relacionados à consulta de CEPs, como CEP não encontrado ou formato inválido.
 import csv #eu importei para gerar arquivos CSV a partir dos dados armazenados, permitindo exportação de relatórios estruturados.
