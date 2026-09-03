@@ -94,3 +94,7 @@ python app.py
 
 - Abra uma issue para discutir mudanças significativas antes de implementar.
 - Pull requests com descrição clara e testes são bem-vindos.
+
+## Visualização online do projeto
+
+- https://dashboard-brasil-cep.vercel.app/
